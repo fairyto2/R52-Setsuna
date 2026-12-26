@@ -2,6 +2,13 @@
  * SliderMenu. Own callbacks edit only the existing photo LUT RAM/card model.
  * Never enter Canon's PictureStyle application starter or parameter setter. */
 #include "native_ui.h"
+#ifdef FILM_ENABLED
+#include "film.h"
+#include "export.h"
+#define TXT(en,zh,tc) LABEL(en,zh,tc)
+#else
+#define TXT(en,zh,tc) en
+#endif
 typedef uint64_t U;
 typedef U(*F1)(U);typedef U(*F2)(U,U);typedef U(*F3)(U,U,U);
 typedef U(*F4)(U,U,U,U);typedef U(*F5)(U,U,U,U,U);
@@ -147,7 +154,7 @@ static void footer(void){
     prop(ui.shell,DELETE_ICON,0x1a00,&icon_height,2);
     N4(0xe1648470)(ui.shell,DELETE_TEXT,0,ui.theme);
     N4(0xe1648450)(ui.shell,DELETE_ICON,0,ui.theme);
-    text(ui.shell,DELETE_TEXT,"Delete");text(ui.shell,22,"OK");
+    text(ui.shell,DELETE_TEXT,TXT("Delete","删除","刪除"));text(ui.shell,22,TXT("OK","确定","確定"));
     N3(0xe086d2a0)(ui.shell,21,2);
     uint32_t sw=(uint32_t)N2(0xe07706b0)(ui.shell,22);
     footer_geometry(19,20,21,22,680-(int32_t)(108+sw),96,sw);
@@ -167,7 +174,7 @@ static void footer(void){
     }else{
         N3(0xe086d2a0)(ui.shell,17,0);
         if(ui.page==CONFIRM){
-            text(ui.shell,18,"Cancel");
+            text(ui.shell,18,TXT("Cancel","取消","取消"));
             footer_geometry(15,16,17,18,40,96,(uint32_t)N2(0xe07706b0)(ui.shell,18));
             visible(ui.shell,DELETE_ICON,0);
         }else{
@@ -207,6 +214,15 @@ static uint32_t footer_action(uint32_t frame,uint32_t arg){
     }
     return action;
 }
+#ifdef FILM_ENABLED
+#include "detail.h"
+enum {FILM_STATUS_EVENT=0x1020464du};
+void film_notify_status(void){
+    /* WinSys copies the envelope. Only the GUI reads the live widgets. */
+    if(*(volatile uint32_t *)&ui.page==DETAIL)
+        N4(0xe0b825b0)(FILM_STATUS_EVENT,0,(uintptr_t)&ui,0);
+}
+#else
 static void detail_update(void){
     LutSelection s=photo_unpack(photo.profiles[ui.detail_slot-1]);int32_t values[3]={s.ev,s.saturation,s.contrast};
     for(uint32_t i=0;i<3;i++){
@@ -218,6 +234,7 @@ static void detail_update(void){
     }
     N1(0xe0b85e60)(ui.list);
 }
+#endif
 static int build(uint32_t page,uint32_t selected){
     hold();ui.building=1;drop();ui.page=page;ui.focus=selected;ui.footer_shown=~0u;
     ui.theme=page==DETAIL?1:(uint32_t)N1(0xe08627b0)(7);
@@ -229,7 +246,12 @@ static int build(uint32_t page,uint32_t selected){
     N2(0xe1648080)(ui.shell,ui.theme);
     if(page==DETAIL){
         N3(0xe1648e80)(ui.shell,2,ui.theme);N3(0xe1647bb0)(ui.shell,3,ui.theme);N3(0xe1647bb0)(ui.shell,8,ui.theme);
+#ifdef FILM_ENABLED
+        detail_page=0;
+        char title[24];short_name(title,film_name(ui.detail_slot),24);text(ui.shell,8,title);
+#else
         text(ui.shell,3,"LUT parameters");char title[24];short_name(title,photo.assets[ui.detail_slot-1].name,24);text(ui.shell,8,title);
+#endif
         visible(ui.shell,7,0);visible(ui.shell,10,0);visible(ui.shell,11,0);
         N4(0xe1648450)(ui.shell,9,0,ui.theme);N3(0xe086d2a0)(ui.shell,9,0);
         N3(0xe086d6d0)(ui.shell,5,1);
@@ -254,23 +276,43 @@ static int build(uint32_t page,uint32_t selected){
         N3(0xe1648c90)(ui.list,2,ui.theme);N3(0xe1649910)(ui.list,2,ui.theme);N3(0xe1649200)(ui.list,2,ui.theme);
         for(uint32_t w=3;w<=13;w++)visible(ui.shell,w,0);
         footer();
+#ifdef FILM_ENABLED
+        text(ui.shell,2,page==LOOKS?film_title():page==LIBRARY?LABEL("Import LUT","导入 LUT","匯入 LUT"):
+             page==CONFIRM?(ui.operation==3?LABEL("Import this LUT?","导入此 LUT？","匯入此 LUT？"):
+             LABEL("Delete this LUT?","删除此 LUT？","刪除此 LUT？")):LABEL("Working...","处理中","處理中"));
+#else
         text(ui.shell,2,page==LOOKS?"Photo LUT":page==LIBRARY?"Import LUT":page==CONFIRM?(ui.operation==3?"Import this LUT?":"Delete this LUT?"):"Working...");
+#endif
         if(page==LOOKS){
             ui.count=photo.count+2;
             for(uint32_t i=0;i<=photo.count;i++){
-                ui.row_slot[i]=photo_slot(i);copy(ui.names[i],photo.options[i].text,64);summary(ui.summary[i],ui.row_slot[i]);
+                ui.row_slot[i]=photo_slot(i);
+#ifdef FILM_ENABLED
+                copy(ui.names[i],film_name(ui.row_slot[i]),64);
+#else
+                copy(ui.names[i],photo.options[i].text,64);
+#endif
+                summary(ui.summary[i],ui.row_slot[i]);
             }
+#ifdef FILM_ENABLED
+            copy(ui.names[photo.count+1],photo.count==PLUT_CAPACITY?LABEL("LUT slots full","LUT 槽位已满","LUT 已滿"):LABEL("Import LUT","导入 LUT","匯入 LUT"),64);
+#else
             copy(ui.names[photo.count+1],photo.count==PLUT_CAPACITY?"LUT槽位已满":"Import LUT",64);
+#endif
         }else if(page==LIBRARY){
             uint32_t n=0;const LutOption *options=photo_manage_options(&n);
             if(n>35)goto failed;ui.count=0;
-            text(ui.shell,2,"Select CUBE to import");
+            text(ui.shell,2,TXT("Select CUBE to import","选择要导入的 CUBE","選擇要匯入的 CUBE"));
             for(uint32_t i=0;i<n;i++)if(options[i].value){
                 uint32_t at=ui.count++;copy(ui.names[at],options[i].text,64);ui.row_value[at]=options[i].value;
+#ifdef FILM_ENABLED
+                if(options[i].value==33)copy(ui.names[at],LABEL("Next page","下一页","下一頁"),64);
+                if(options[i].value==34)copy(ui.names[at],LABEL("First page","第一页","第一頁"),64);
+#endif
             }
-            if(!ui.count){ui.count=1;ui.row_value[0]=0;copy(ui.names[0],"No CUBE files",64);}
-        }else if(page==CONFIRM){ui.count=2;copy(ui.names[0],"Cancel",64);copy(ui.names[1],"Confirm",64);
-            text(ui.shell,18,"Cancel");
+            if(!ui.count){ui.count=1;ui.row_value[0]=0;copy(ui.names[0],TXT("No CUBE files","无 CUBE 文件","無 CUBE 檔案"),64);}
+        }else if(page==CONFIRM){ui.count=2;copy(ui.names[0],TXT("Cancel","取消","取消"),64);copy(ui.names[1],TXT("Confirm","确认","確認"),64);
+            text(ui.shell,18,TXT("Cancel","取消","取消"));
             /* The subject is a caption, never a disabled ListView row: row
              * focus decoration must not join it to the Cancel rectangle. */
             N7(0xe0b896e0)(ui.shell,14,50,84,620,44,26);
@@ -384,10 +426,21 @@ static int step(uint32_t e){
     case 2059:case 2066:case 2076:case 2078:case 2080:case 2091:return -1;default:return 0;}
 }
 static void adjust(int32_t amount){
+#ifdef FILM_ENABLED
+    unsigned field=3*detail_page+ui.field;
+    if(field!=EXPORT){
+        int value=film_param(ui.detail_slot,field)+amount;
+        if(value<film_min(field))value=film_min(field);
+        if(value>film_max(field))value=film_max(field);
+        film_adjust(ui.detail_slot,field,value);
+    }
+    detail_update();
+#else
     LutSelection s=photo_unpack(photo.profiles[ui.detail_slot-1]);
     int32_t value=ui.field==0?s.ev:ui.field==1?s.saturation:s.contrast,limit=ui.field?4:9;
     value+=amount;if(value< -limit)value=-limit;if(value>limit)value=limit;
     photo_profile_adjust(ui.detail_slot,ui.field,value);detail_update();
+#endif
 }
 static int keys(uint32_t event,uint32_t count){
     if(ui.page==DETAIL){
@@ -401,6 +454,10 @@ static int keys(uint32_t event,uint32_t count){
         }
         if(direction){
             int32_t next=(int32_t)ui.field+direction;
+#ifdef FILM_ENABLED
+            if(next<0&&detail_page){detail_page--;next=2;detail_update();}
+            if(next>2&&detail_page<3){detail_page++;next=0;detail_update();}
+#endif
             if(next<0)next=0;if(next>2)next=2;ui.field=(uint32_t)next;
             focus_field(ui.field);return 1;
         }
@@ -443,7 +500,11 @@ static U list_event(U dialog,U data,U event,U arg,U payload,U aux){
         focus_field(ui.field);
         int32_t *p=0;uint16_t n=0;
         N5(0xe0b85b30)(ui.list,0xc2800,(uintptr_t)&p,(uintptr_t)&n,event);
+#ifdef FILM_ENABLED
+        if(p&&n==4)film_adjust(ui.detail_slot,3*detail_page+ui.field,*p);
+#else
         if(p&&n==4)photo_profile_adjust(ui.detail_slot,ui.field,*p);
+#endif
         detail_update();return 0;
     }
     return shell_event(dialog,data,event,arg,payload,aux);
@@ -452,6 +513,12 @@ static U shell_event(U dialog,U data,U event,U arg,U payload,U aux){
     (void)data;(void)aux;
     if(ui.building||!ui.page||(dialog!=ui.shell&&dialog!=ui.list))return 1;
     ui.events++;
+#ifdef FILM_ENABLED
+    if(event==FILM_STATUS_EVENT&&payload==(uintptr_t)&ui){
+        if(ui.page==DETAIL)detail_update();
+        return 0;
+    }
+#endif
     if(event==2052){restore_parent_context();ui.shell=ui.list=ui.bar=0;ui.page=CLOSED;ui.palette=0;ui.awaiting=0;return 1;}
     if(event==DONE_EVENT&&payload==(uintptr_t)&ui){
         if(ui.awaiting&&!photo_manage_busy()){
@@ -469,6 +536,14 @@ static U shell_event(U dialog,U data,U event,U arg,U payload,U aux){
     if(keys((uint32_t)event,(uint32_t)arg)){footer_sync();return 0;}
     if(event==0x102000fd){close_ui(0);return 0;}
     if(event==2109){back();return 0;}
+#ifdef FILM_ENABLED
+    if(ui.page==DETAIL){
+        if(event==0x1000000e){detail_page=(detail_page+1)%4;detail_update();focus_field(0);return 0;}
+        if((event==2107||event==2069)&&detail_page==3&&ui.field==2){
+            film_request_export();detail_update();return 0;
+        }
+    }
+#endif
     if(event==2107||event==2069){accept();return 0;}
     if(event==0x1000000e){if(ui.page==LOOKS)details();else back();return 0;}
     if(event==0x10000012){erase();return 0;}

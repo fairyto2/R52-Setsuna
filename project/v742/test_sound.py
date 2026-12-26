@@ -33,6 +33,8 @@ class Camera:
         self.u.mem_map(0xE0000000, 0x2000000)
         self.symbols = json.loads((out / "slim.json").read_bytes())["symbols"]
         image = (out / "card-root/AUTOEXEC.BIN").read_bytes()
+        if len(image) == 0x1A8000:
+            self.write(0x39F790, image[0x198000:])
         for address, offset, size in [
             (0x3AF790, 0x148000, 0x50000), (0x400000, 0x40000, 0x8000),
             (0x770000, 0xA8000, 0x8000), (0x780000, 0x88000, 0x5000),

@@ -33,11 +33,20 @@ static void sample(const LutAsset *a,const int32_t rgb[3],int32_t result[3]){
 static const uint32_t ev_gain[19]={
 131072,165140,208064,262144,330281,416128,524288,660561,832255,
 1048576,1321123,1664511,2097152,2642246,3329021,4194304,5284492,6658043,8388608};
+#ifdef FILM_ENABLED
+#include "../film/mix.h"
+#endif
 int photo_transform(const uint32_t *in,uint32_t *out,uint32_t count,
                     const LutAsset *asset,const uint32_t *curves,const LutSelection *s){
     if(!s->look)return 0;
+#ifdef FILM_ENABLED
+    const uint32_t profile=film_settings(s->look);
+#endif
     for(uint32_t i=0;i<count;i++){
         uint32_t w=in[i];int32_t y=(int32_t)(w>>20),cb=signed10((w>>10)&1023),cr=signed10(w&1023);
+#ifdef FILM_ENABLED
+        y &= 1023;
+#endif
         int32_t rgb[3]={clip(((int64_t)y<<10)+(int64_t)5743*cr/4),
             clip(((int64_t)y<<10)-((int64_t)1410*cb+2925*cr)/4),
             clip(((int64_t)y<<10)+(int64_t)7258*cb/4)};
@@ -55,7 +64,11 @@ int photo_transform(const uint32_t *in,uint32_t *out,uint32_t count,
         cr=bound(cr+rounded((int64_t)1024*r-857*g-167*b,2097152),-512,511);
         if(s->saturation){cb=bound(rounded((int64_t)cb*(4+s->saturation),4),-512,511);
             cr=bound(rounded((int64_t)cr*(4+s->saturation),4),-512,511);}
+#ifdef FILM_ENABLED
+        out[i]=film_mix(profile,w,y,cb,cr);
+#else
         out[i]=((uint32_t)y<<20)|(((uint32_t)cb&1023)<<10)|((uint32_t)cr&1023);
+#endif
     }
     return 1;
 }
