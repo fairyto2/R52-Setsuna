@@ -3,6 +3,9 @@
 #include "qmenu.h"
 #include "native_ui.h"
 #include "qstrip.h"
+#ifdef FILM_ENABLED
+#include "film.h"
+#endif
 enum {QID=224,TILE=0xf300,LABEL=0xf301,TITLE=0xf302,CUSTOM=0xf303,VALUE=0xf304};
 static uint8_t available[92];
 static uint32_t ready,panel,native_owned,drawn,last_focus,last_revision,last_index;
@@ -53,7 +56,11 @@ static void widgets(uint64_t d){
     label(d,LABEL,78);
     label(d,TITLE,528);move(d,TITLE,96,316);
     label(d,VALUE,528);move(d,VALUE,96,360);
+#ifdef FILM_ENABLED
+    text(d,LABEL,"LUT");text(d,TITLE,film_title());
+#else
     text(d,LABEL,"LUT");text(d,TITLE,"Photo LUT");
+#endif
     widget_dialog=d;drawn=0;visible(d,TITLE,0);visible(d,VALUE,0);
 }
 static void hide(uint64_t d){
@@ -81,7 +88,13 @@ static void redraw(uint64_t d){
     move(d,LABEL,x-39,y-22);visible(d,TILE,0);visible(d,LABEL,1);
     if(focus==QID){
         char name[30];const char *s=photo.options[index].text;uint32_t n=0;
+#ifdef FILM_ENABLED
+        s=film_name(photo_slot(index));
+#endif
         while(n<26&&s[n]){name[n]=s[n];n++;}
+#ifdef FILM_ENABLED
+        while(n&&((uint8_t)s[n]&0xc0)==0x80)n--;
+#endif
         if(s[n]){name[n++]='.';name[n++]='.';name[n++]='.';}name[n]=0;
         text(d,VALUE,name);visible(d,TITLE,1);visible(d,VALUE,1);panel=1;
         photo_qstrip_draw(d);
@@ -118,7 +131,13 @@ static void custom_title(void){
     if(focus>=n)return;
     uint32_t index=U16(0x262e80+2*focus);
     if(index<45&&U32(0x262d10+4*index)==QID){
-        uint64_t d=U64(0x262d00);text(d,5,"Photo LUT");N1(0xe0b85e60)(d);
+        uint64_t d=U64(0x262d00);
+#ifdef FILM_ENABLED
+        text(d,5,film_title());
+#else
+        text(d,5,"Photo LUT");
+#endif
+        N1(0xe0b85e60)(d);
     }
 }
 static void custom_caption(const NativeFrame *f){

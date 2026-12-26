@@ -1,19 +1,29 @@
 /* FW1.3.2 photo17 producers and the four existing ImgSchePath consumers.
  * Consumer tables belong to their serialized native routes. The original
  * submit/wait/return sequence is retained; there are no private waits/leases.
- * The first eligible photo17 input is the base picture style for this boot. */
+ * The legacy build retains the first eligible photo17 input for this boot.
+ * The Film build tracks subsequent changes at the same producer callback. */
 #include "lut.h"
 #include "image_worker.h"
+#ifdef FILM_ENABLED
+#include "cache.h"
+#endif
 typedef struct {uintptr_t a;uint64_t old[10],token;uint32_t bound,route,upload,waited;} Call;
 _Static_assert(sizeof(Call)<=128,"preserve SimpleReview workspace at entry +384");
+#ifndef FILM_ENABLED
 ConsumerTable tables[4];
+#endif
 static uint64_t observed_token,hardware_token[2];
+#ifndef FILM_ENABLED
 static uint32_t baseline_requested;
+#endif
 static Call *inflight[4];
+#ifndef FILM_ENABLED
 struct {uint32_t uploads[3],upload_skips[3],waits[3],wait_skips[3],not_ready;} photo_transfer_diag;
 /* A native 17-grid upload can be followed by a separate 25-grid upload.
  * Remember that local upload only; never leave OEM descriptor words changed
  * or invoke a whole image/geometry prepare to undo our colour binding. */
+#endif
 static uintptr_t uploaded17[2];
 static const uint16_t fields[4][10]={
  {1280,1288,1296,1304,1312,1408,1416,1420,1472,1480},
@@ -23,7 +33,9 @@ static const uint16_t fields[4][10]={
 static const uint8_t widths[10]={4,8,8,8,4,8,4,4,8,4};
 static uint32_t u32(uintptr_t p){return *(const uint32_t *)p;}
 static uintptr_t ptr(uintptr_t p){return *(const uintptr_t *)p;}
+#ifndef FILM_ENABLED
 static void copy(void *d,const void *s,uint32_t n){uint8_t *a=d;const uint8_t *b=s;for(uint32_t i=0;i<n;i++)a[i]=b[i];}
+#endif
 static uint64_t readn(uintptr_t p,uint32_t n){uint64_t x=0;for(uint32_t i=0;i<n;i++)x|=(uint64_t)((const uint8_t *)p)[i]<<(i*8);return x;}
 static void writen(uintptr_t p,uint32_t n,uint64_t x){for(uint32_t i=0;i<n;i++)((uint8_t *)p)[i]=(uint8_t)(x>>(8*i));}
 static int still(void){
@@ -36,6 +48,7 @@ int photo_available(void){
     uint32_t selection[6];
     return ((int(*)(uint32_t *))0x7801b4)(selection)&&photo.ready;
 }
+#ifndef FILM_ENABLED
 int photo_image_prepare(void){
     uint8_t *p=((void *(*)(uint64_t))0xe144ba00)(4u*19904u);
     if(!p)return 0;
@@ -43,6 +56,7 @@ int photo_image_prepare(void){
     for(uint32_t i=0;i<4;i++)tables[i].image=p+i*19904u;
     return 1;
 }
+#endif
 static int compose_current(uint32_t *input,uint32_t *output,uint32_t packed,const LutAsset *asset){
     LutSelection s=photo_unpack(packed);
     return photo_transform(input,output,PLUT_WORDS,asset,photo.curves,&s);
@@ -55,10 +69,18 @@ static void producer(uint64_t site,NativeFrame *f){
         /* If file loading finished after the initial native calculation,
          * ask once for a pristine baseline through this normal producer
          * entry. Do not bind/compose on the frame task while it is absent. */
+#ifdef FILM_ENABLED
+        if((photo.request&63u)&&film_need_source()){
+#else
         if(!photo.have_baseline&&(photo.request&63u)&&!baseline_requested){
             baseline_requested=1;
+#endif
             ((void(*)(uintptr_t))0xe1237c60)((uintptr_t)f->x[0]);return;
         }
+#ifdef FILM_ENABLED
+        /* Updating the source alone must not ask for another calculation. */
+        token=film_published_selection();
+#endif
         if(token!=observed_token){
             if((packed|(uint32_t)observed_token)&63u)
                 ((void(*)(uintptr_t))0xe1237c60)((uintptr_t)f->x[0]);
@@ -67,7 +89,10 @@ static void producer(uint64_t site,NativeFrame *f){
         return;
     }
     uintptr_t d=0,shadow=0;
-    unsigned route=site==0xe12a1348?0:1;photo.calls[route]++;
+    unsigned route=site==0xe12a1348?0:1;
+#ifndef FILM_ENABLED
+    photo.calls[route]++;
+#endif
     if(!route){
         uintptr_t ctx=f->x[24],pack=f->x[21];
         if(!ctx||!pack)return;
@@ -82,16 +107,25 @@ static void producer(uint64_t site,NativeFrame *f){
     }
     if(!d||u32(d)!=1||u32(d+4)!=PLUT_WORDS||u32(d+8)!=17)return;
     uint32_t *words=(uint32_t *)(d+PLUT_HEADER);
+#ifdef FILM_ENABLED
+    if(shadow==(uintptr_t)words)shadow=0;
+    if(!film_capture(route,(const void *)d,(uint32_t *)shadow,packed))return;
+#else
     if(!route&&!photo.have_baseline){
         copy(photo.header,(const void *)d,PLUT_HEADER);
         copy(photo.baseline,words,PLUT_WORDS*4);
         photo_atomic_store32(&photo.have_baseline,1);
     }
     if(!(packed&63u))return;
+#endif
     const LutAsset *asset=&photo.assets[(packed&63u)-1];
     compose_current(words,words,packed,asset);
     if(shadow)compose_current((uint32_t *)shadow,(uint32_t *)shadow,packed,asset);
+#ifdef FILM_ENABLED
+    film_remember(route,words,(uint32_t *)shadow);
+#else
     photo.applied[route]++;
+#endif
 }
 static void restore(Call *c){
     const uint16_t *f=fields[c->route];uint32_t n=c->route==3?8:10;
@@ -127,14 +161,20 @@ uint32_t photo_image(uint64_t site,uint32_t phase,NativeFrame *f,const NativeFra
         Call *c=inflight[route];
         if(phase==0&&c&&c->bound){
             if(!c->upload){
+#ifndef FILM_ENABLED
                 if(wait)photo_transfer_diag.wait_skips[route]++;else photo_transfer_diag.upload_skips[route]++;
+#endif
                 f->result=0;return 1;
             }
+#ifndef FILM_ENABLED
             if(wait)photo_transfer_diag.waits[route]++;else photo_transfer_diag.uploads[route]++;
             if(!wait)photo_lut_log(3,route,(uint32_t)(c->token>>32));
+#endif
         }
         if(phase==1&&wait){
+#ifndef FILM_ENABLED
             if(c&&c->bound)photo_lut_log(4,route,(uint32_t)f->x[0]);
+#endif
             if(f->x[0]&1u)photo.fault=1;
             else if(c&&c->bound)c->waited=1;
         }
@@ -158,19 +198,33 @@ uint32_t photo_image(uint64_t site,uint32_t phase,NativeFrame *f,const NativeFra
     if(phase!=0)return 0;
     c->bound=0;c->route=route;c->a=f->x[0];c->waited=0;inflight[route]=c;
     if(route==0||route==2)uploaded17[route/2]=0;
+#ifdef FILM_ENABLED
+    if(!photo_available()||photo.fault||!still())return 0;
+    uint64_t token=film_consumer_token();
+    if(!(token&PHOTO_PREPARED_VALID)||!(token&63u))return 0;
+#else
     photo.calls[route+2]++;
     if(!photo_available()||photo.fault||!photo.have_baseline||!still())return 0;
     uint64_t token=photo_prepared_token();
     if(!(token&PHOTO_PREPARED_VALID)||!(token&63u)){photo_transfer_diag.not_ready++;return 0;}
+#endif
     ConsumerTable *t=&tables[route];
     if(!t->valid||t->token!=token){
+#ifdef FILM_ENABLED
+        t->valid=0;
+        if(!photo_prepared_copy(token,t->image))return 0;
+#else
         if(!photo_prepared_copy(token,t->image)){photo_transfer_diag.not_ready++;return 0;}
+#endif
         uint64_t mapped=0;
         if(((int(*)(uint64_t *,const void *,uint64_t,uint32_t,uint32_t))0xe14871a4)
              (&mapped,t->image+192,PLUT_WORDS*4,0,1))return 0;
         t->mapped=mapped;t->selection=(uint32_t)(token&PHOTO_PREPARED_PACKED);
         t->revision=(uint32_t)(token>>32);t->token=token;t->valid=1;
     }
+#ifdef FILM_ENABLED
+    if(token!=film_consumer_token())return 0;
+#endif
     c->token=token;c->upload=route==3||hardware_token[route==1]!=token;
     const uint16_t *p=fields[route];uint32_t n=route==3?8:10;
     for(uint32_t i=0;i<n;i++)c->old[i]=readn(c->a+p[i],widths[i]);
@@ -179,6 +233,9 @@ uint32_t photo_image(uint64_t site,uint32_t phase,NativeFrame *f,const NativeFra
     writen(c->a+p[2],8,h+60);writen(c->a+p[3],8,h+88);
     writen(c->a+p[5],8,h+192);writen(c->a+p[6],4,PLUT_WORDS);writen(c->a+p[7],4,17);
     if(route!=3){writen(c->a+p[8],8,t->mapped);writen(c->a+p[9],4,17);}
-    writen(c->a+p[4],4,1);c->bound=1;photo.applied[route+2]++;
+    writen(c->a+p[4],4,1);c->bound=1;
+#ifndef FILM_ENABLED
+    photo.applied[route+2]++;
+#endif
     return 0;
 }
