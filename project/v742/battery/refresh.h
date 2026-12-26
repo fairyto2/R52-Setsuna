@@ -5,18 +5,23 @@ static uint32_t report_wanted, report_sample;
 /* A cached report can predate CtrlSrv registration. Read it using the
  * prop_get_value ABI at E124E730. Check the pointer and the entire expected
  * record length before touching any reported bytes. */
-static void cached_report(void)
+static void cached_report(int requested)
 {
     const uint8_t *data = NULL;
     uint64_t bytes = 0;  /* FW132 uses a 32-bit length. Reserve a full aligned slot. */
     int rc = FN(0xe05bb730, int (*)(uint32_t, const uint8_t **, void *))
         (BATTERY_REPORT, &data, &bytes);
-    if (rc || bytes != 96 || (uintptr_t)data < 0x10000 ||
-        (uintptr_t)data > 0x5fffffa0 || ((uintptr_t)data & 3))
-        return;
-    Property p = {.data = data, .bytes = (uint32_t)bytes};
-    uint32_t value = percentage(&p);
+    uint32_t value = UNKNOWN;
+    if (!rc && bytes == 96 && (uintptr_t)data >= 0x10000 &&
+        (uintptr_t)data <= 0x5fffffa0 && !((uintptr_t)data & 3)) {
+        Property p = {.data = data, .bytes = (uint32_t)bytes};
+        value = percentage(&p);
+    }
     uint32_t last = __atomic_load_n(&report_sample, __ATOMIC_RELAXED);
+    /* A passive read of the same cached byte is not a fresh battery
+     * notification. Let the GUI expire it and return the slot to Canon. */
+    if (!requested && last && (last & 255) == value)
+        return;
     __atomic_store_n(&report_sample, ((last + 256) & ~255u) | value, __ATOMIC_RELEASE);
 }
 
@@ -74,13 +79,17 @@ static int supports_refresh(void)
 void battery_tick(uint32_t now)
 {
     static uint32_t last, started, pending;
-    if (!__atomic_load_n(&report_wanted, __ATOMIC_ACQUIRE) || READ(0x22a74c, uint32_t))
+    if (!__atomic_load_n(&report_wanted, __ATOMIC_ACQUIRE)) {
+        pending = started = 0;
+        return;
+    }
+    if (READ(0x22a74c, uint32_t))
         return;
     int active = supports_refresh();
     if (pending) {
         if (now - last < 300) return;
         pending = 0;
-        cached_report();
+        cached_report(1);
     }
     if (started && now - last < 10000) return;
     last = now;
@@ -90,6 +99,6 @@ void battery_tick(uint32_t now)
         FN(0xe05bac50, void (*)(uint32_t, const void *, uint32_t))(BATTERY_REPORT, &query, 1);
         pending = 1;
     } else {
-        cached_report();
+        cached_report(0);
     }
 }

@@ -14,7 +14,10 @@ SECTIONS {
 
     /* Slim removed the timing trace, the timed_pixels routine and the
        release-observation page. All three reservations are checked at link. */
-    .ui 0x7b3a80 : { sound.o(.text* .rodata*) menu.o(.text* .rodata*) }
+    .ui 0x7b3a80 : {
+        sound.o(.text* .rodata*) menu.o(.text* .rodata*)
+        battery.o(.text.battery_tick)
+    }
     ASSERT(. <= 0x7b49d0, "burst state overlap")
     .menu_state 0x3bdc60 (NOLOAD) : { menu.o(.bss*) }
     ASSERT(. <= 0x3bdfc0, "DGO code overlap")
