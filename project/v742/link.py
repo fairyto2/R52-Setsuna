@@ -36,8 +36,7 @@ def compile_ui(zig):
                 "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
                 "-c", HERE / (name + ".c"), "-o", obj)
             objects.append(obj)
-        defs = [f"--defsym={key}={value:#x}" for key, value in battery.bindings.items()]
-        run("ld.lld", "--no-undefined", "-T", HERE / "main.ld", *defs, *objects, "-o", "ui.elf")
+        run("ld.lld", "--no-undefined", "-T", HERE / "main.ld", *objects, "-o", "ui.elf")
         with (Path(work) / "ui.elf").open("rb") as stream:
             elf = ELFFile(stream)
             symbols = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()

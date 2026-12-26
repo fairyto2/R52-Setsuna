@@ -1,15 +1,11 @@
-/* EOS R5 Mark II 1.3.2. Reuse the V7.4.1 burst panel's two render layers
- * and its CtrlSrv event route. All drawing stays in owned GUI regions. */
+/* EOS R5 Mark II 1.3.2. Add a native caption to the shooting HUD from
+ * the original CtrlSrv client's queued GUI event, after Canon's updates. */
 #include <stdint.h>
 #include <stddef.h>
 
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define READ(a,t) (*(const volatile t *)(uintptr_t)(a))
 typedef uint64_t (*Client)(void *, uint32_t, uint32_t, void *, void *);
-typedef void (*Paint)(void *, void *, int, int, int, int);
-typedef struct { int left, top, right, bottom; } Clip;
-extern void *battery_region_create(int, int, int, int, Paint, void *, int);
-extern void battery_clip_fill(void *, int, int, int, int, uint32_t, const Clip *);
 
 /* Same GUI notification layout as v66_release/main/runtime/waku_message.c.
  * Scalar GUI values have bytes=0 and a pointer to scalar. Never treat an
@@ -23,21 +19,17 @@ _Static_assert(sizeof(Property) == 24 && offsetof(Property, bytes) == 20, "FW132
 
 enum {
     PROPERTY_EVENT = 0x10400001, BATTERY_REPORT = 0x8003001dU, UNKNOWN = 0xff,
-    /* Share the calibrated top row of v72_dgo_rc2_15/buffer_bar.inc.
-     * Coordinates are logical until the EVF layout origin is applied. */
-    WIDTH = 64, HEIGHT = 32, X = 666 - WIDTH, REAR_Y = 46, EVF_Y = 28,
-    FONT_H = 20, TEXT_Y = (HEIGHT - FONT_H) / 2, PAD = 3,
-    DIGIT_STEP = 14, PERCENT_X = WIDTH - PAD - 16,
-    CLEAR = 0x40000000, WHITE = 0x40000001
+    COUNTER = 0x3d, LABEL = 0xf430,
+    /* Top-row geometry calibrated in v72_dgo_rc2_15/buffer_bar.inc. */
+    RIGHT = 666, MAX_WIDTH = 96, HEIGHT = 32, REAR_Y = 46, EVF_Y = 28
 };
-_Static_assert(PERCENT_X - 3 * DIGIT_STEP >= PAD, "100% must fit");
 
 static struct {
     Client previous;
-    void *regions[2];
+    uintptr_t owner, widget;
     uint64_t last_report;
-    volatile uint32_t level;
-    uint32_t visible, evf;
+    uint32_t level, drawn, visible, evf;
+    char text[5];
 } hud = {.level = UNKNOWN};
 
 /* DIGIC X battery report header: pack count, then the first pack's charge
@@ -57,132 +49,190 @@ static uint32_t percentage(const Property *property)
 
 #include "refresh.h"
 
-/* Hand-drawn condensed figures in the style of the shooting counters.
- * One bit per GUI pixel, bit 0 on the left. Digits fit 12 columns
- * with a 2-pixel gap. The wider percent sign keeps its own fixed position. */
-static const uint16_t glyphs[11][FONT_H] = {
-    { /* 0 */
-        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07,
-        0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
-    },
-    { /* 1 */
-        0x00c0, 0x00e0, 0x00f8, 0x00fc, 0x00fc, 0x00ec, 0x00e0, 0x00e0, 0x00e0, 0x00e0,
-        0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0
-    },
-    { /* 2 */
-        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e00, 0x0e00, 0x0700, 0x0780,
-        0x03c0, 0x01e0, 0x00f0, 0x0078, 0x003c, 0x001e, 0x000e, 0x0fff, 0x0fff, 0x0fff
-    },
-    { /* 3 */
-        0x00f8, 0x03fc, 0x07fe, 0x0707, 0x0e07, 0x0e00, 0x0e00, 0x0700, 0x03e0, 0x01e0,
-        0x07e0, 0x0700, 0x0e00, 0x0e00, 0x0e00, 0x0e07, 0x0707, 0x07fe, 0x03fc, 0x00f8
-    },
-    { /* 4 */
-        0x0780, 0x0780, 0x07c0, 0x07c0, 0x07e0, 0x07e0, 0x0770, 0x0770, 0x0738, 0x0738,
-        0x071c, 0x071c, 0x070e, 0x0fff, 0x0fff, 0x0fff, 0x0700, 0x0700, 0x0700, 0x0700
-    },
-    { /* 5 */
-        0x07fe, 0x07fe, 0x07fe, 0x000e, 0x000e, 0x000e, 0x00e7, 0x03ff, 0x07ff, 0x070f,
-        0x0e00, 0x0e00, 0x0e00, 0x0e00, 0x0e00, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
-    },
-    { /* 6 */
-        0x01f0, 0x03fc, 0x07fe, 0x070e, 0x0007, 0x0007, 0x0007, 0x01e7, 0x03ff, 0x07ff,
-        0x070f, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
-    },
-    { /* 7 */
-        0x0fff, 0x0fff, 0x0fff, 0x0e00, 0x0700, 0x0700, 0x0380, 0x0380, 0x01c0, 0x01c0,
-        0x00e0, 0x00e0, 0x0070, 0x0070, 0x0038, 0x0038, 0x001c, 0x001c, 0x001c, 0x001c
-    },
-    { /* 8 */
-        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x070e, 0x070e, 0x070e, 0x039c, 0x03fc, 0x03fc,
-        0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
-    },
-    { /* 9 */
-        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0f0e,
-        0x0ffe, 0x0ffc, 0x0e78, 0x0e00, 0x0e00, 0x0e00, 0x070e, 0x07fe, 0x03fc, 0x00f8
-    },
-    { /* % */
-        0x601c, 0x703e, 0x3063, 0x1863, 0x1863, 0x0c63, 0x0e63, 0x063e, 0x031c, 0x0380,
-        0x01c0, 0x38c0, 0x7c60, 0xc670, 0xc630, 0xc618, 0xc618, 0xc60c, 0x7c0e, 0x3806
-    },
-};
+/* The label belongs to live-view resource 0x2f. Only the GUI client may
+ * access it. Native children inherit the parent's clipping, display origin,
+ * palette and lifetime. No private framebuffer, background or hit target. */
+#define ITEM FN(0xe0b85cf0, uintptr_t (*)(uintptr_t, unsigned))
+#define VISIBLE FN(0xe064de10, void (*)(uintptr_t, unsigned, unsigned))
+#define PAINT FN(0xe0b85e60, void (*)(uintptr_t))
 
-static void glyph(void *r, int x, unsigned digit, const Clip *clip)
+static int valid(uintptr_t handle)
 {
-    const uint16_t *rows = glyphs[digit];
-    for (int row = 0; row < FONT_H; ) {
-        int top = row;
-        unsigned bits = rows[row++];
-        /* Coalesce identical scan lines into rectangles for long strokes. */
-        while (row < FONT_H && rows[row] == bits)
-            ++row;
-        int left = x;
-        while (bits) {
-            int gap = __builtin_ctz(bits);
-            bits >>= gap;
-            int width = __builtin_ctz(~bits);
-            battery_clip_fill(r, left + gap, TEXT_Y + top, width, row - top, WHITE, clip);
-            left += gap + width;
-            bits >>= width;
-        }
-    }
+    return handle > 0x19 && !(handle & 1);
 }
 
-static void draw(void *r, void *user, int x, int y, int w, int h)
+static uintptr_t live_region(uintptr_t window)
 {
-    (void)user;
-    if (w <= 0 || h <= 0 || x >= WIDTH || y >= HEIGHT || x <= -w || y <= -h)
-        return;
-    Clip clip = {x < 0 ? 0 : x, y < 0 ? 0 : y,
-                 w > WIDTH - x ? WIDTH : x + w, h > HEIGHT - y ? HEIGHT : y + h};
-    if (FN(0xe0b8d3d0, uint32_t (*)(void))() > 25)
-        return;
-    battery_clip_fill(r, 0, 0, WIDTH, HEIGHT, CLEAR, &clip);
-    uint32_t n = hud.level;
-    if (n > 100)
-        return;
-    int left = PERCENT_X - DIGIT_STEP * (n == 100 ? 3 : n >= 10 ? 2 : 1);
-    /* Pick an opaque black from the current native palette for legibility
-     * against a bright scene. Never hardcode a background palette index. */
-    for (unsigned i = 2; i < 32; ++i) {
-        if (FN(0xe0b8d3f0, uint32_t (*)(unsigned))(i) == 0xff000000U) {
-            battery_clip_fill(r, left - PAD, TEXT_Y - PAD, WIDTH - left + PAD,
-                              FONT_H + 2 * PAD, CLEAR | i, &clip);
-            break;
-        }
-    }
-    glyph(r, PERCENT_X, 10, &clip);
-    int x_digit = PERCENT_X;
-    do {
-        x_digit -= DIGIT_STEP;
-        glyph(r, x_digit, n % 10, &clip);
-        n /= 10;
-    } while (n);
-}
-
-static int live_handle(uintptr_t address)
-{
-    uintptr_t handle = READ(address, uintptr_t);
-    return handle > 3 && !(handle & 1);
-}
-
-/* Match buffer_bar.inc's live-window and INFO checks, without its drive
- * mode or card-count restrictions. Single shots also need the battery HUD. */
-static int shooting(void)
-{
-    if (live_handle(0x26a530) || live_handle(0x26a600) || live_handle(0x26b7c0))
-        return 0;
-    uintptr_t window = READ(0x1054d8, uintptr_t);
-    if (window <= 3 || (window & 1) || READ(window, uintptr_t) != 0xe2cc5b50)
+    if (!valid(window) || READ(window, uintptr_t) != 0xe2cc5b50)
         return 0;
     uintptr_t region = READ(window + 8, uintptr_t);
-    if (region <= 3 || (region & 1) || READ(region, uintptr_t) != 0xe2cf69e8 ||
-        !READ(region + 8, uint32_t))
+    if (!valid(region) || READ(region, uintptr_t) != 0xe2cf69e8)
         return 0;
-    if (FN(0xe06f5c60, uint32_t (*)(uint32_t))(1))
-        return 1;
-    const volatile uint32_t *temporary = FN(0xe07b7cd0, const volatile uint32_t *(*)(uint32_t))(9);
-    return temporary && *temporary;
+    return region;
+}
+
+/* See buffer_bar.inc. FW132 returns an address and a 16-bit byte count.
+ * Copy scalar values immediately, never keep a pointer to another widget. */
+static int scalar(uintptr_t window, unsigned id, unsigned key, unsigned bytes, uint32_t *out)
+{
+    uintptr_t address = 0;
+    uint16_t size = 0;
+    unsigned status = FN(0xe0b85b30, unsigned (*)(uintptr_t, unsigned, uintptr_t *,
+                                                  uint16_t *, unsigned))
+        (window, key, &address, &size, id);
+    if (status || size != bytes || address < 0x10000 || (address & (bytes - 1)))
+        return 0;
+    *out = bytes == 1 ? READ(address, uint8_t) : READ(address, uint32_t);
+    return 1;
+}
+
+static int shooting(uintptr_t window, uintptr_t region)
+{
+    if (!region || !READ(region + 8, uint32_t) ||
+        valid(READ(0x26a530, uintptr_t)) || valid(READ(0x26a600, uintptr_t)) ||
+        valid(READ(0x26b7c0, uintptr_t)))
+        return 0;
+    if (!FN(0xe06f5c60, uint32_t (*)(uint32_t))(1)) {
+        const volatile uint32_t *temporary =
+            FN(0xe07b7cd0, const volatile uint32_t *(*)(uint32_t))(9);
+        if (!temporary || !*temporary)
+            return 0;
+    }
+    /* Follow the native first row when present. Layouts without the
+     * remaining-shots item still have the parent and INFO gates above. */
+    uint32_t visible;
+    return !scalar(window, COUNTER, 1, 4, &visible) || visible;
+}
+
+static unsigned set(uintptr_t window, unsigned key, const void *data, unsigned size)
+{
+    return FN(0xe0b85a80, unsigned (*)(uintptr_t, unsigned, const void *, unsigned, unsigned))
+        (window, key, data, size, LABEL);
+}
+
+/* FW132 WinSys item wrapper, as in burst/menu_settings.inc. Class IDs
+ * belong to the wrapped object, not the common wrapper vtable. */
+static int is_text(uintptr_t wrapper)
+{
+    if (!valid(wrapper) || READ(wrapper, uintptr_t) != 0xe2cf5fb8)
+        return 0;
+    uintptr_t item = READ(wrapper + 8, uintptr_t);
+    return valid(item) && READ(item, uint32_t) == 14;
+}
+
+/* Use only the scalar caption properties used by movie_size_window.c.
+ * Borrow them from the row if both widgets have the same class. Otherwise
+ * use the stock literal caption defaults (resource 0x251, item 8). */
+static int style(uintptr_t window)
+{
+    static const struct {
+        uint16_t key, size;
+        uint32_t fallback;
+    } fields[] = {
+        {0x300, 4, 0}, {0x400, 4, 0}, {0xe00, 4, 1}, {0x1500, 1, 0xfe},
+        {0x800, 4, 0x50000001}, {0xf00, 4, 0x50000001}
+    };
+    int same = is_text(ITEM(window, COUNTER));
+    for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        unsigned key = fields[i].key, bytes = fields[i].size;
+        uint32_t value;
+        if (same && scalar(window, COUNTER, key, bytes, &value) &&
+            !set(window, key, &value, bytes))
+            continue;
+        if (set(window, key, &fields[i].fallback, bytes))
+            return 0;
+    }
+    return 1;
+}
+
+static int caption(uintptr_t window, unsigned level)
+{
+    char *p = hud.text;
+    if (level == 100)
+        *p++ = '1';
+    if (level >= 10)
+        *p++ = '0' + level / 10 % 10;
+    *p++ = '0' + level % 10;
+    *p++ = '%';
+    *p++ = 0;
+    /* FW132 literal text, including NUL. '%' never enters a formatter. */
+    return !set(window, 11, hud.text, p - hud.text);
+}
+
+static int present(uintptr_t window, unsigned evf)
+{
+    int y = evf ? EVF_Y : REAR_Y;
+    if (!hud.widget) {
+        uintptr_t created = FN(0xe0b896e0, uintptr_t (*)(uintptr_t, unsigned, int, int,
+                                                         int, int, unsigned))
+            (window, 14, RIGHT - MAX_WIDTH, y, MAX_WIDTH, HEIGHT, LABEL);
+        if (!valid(created))
+            return 0;
+        uintptr_t wrapper = ITEM(window, LABEL);
+        if (!is_text(wrapper))
+            return 0;
+        hud.widget = wrapper;
+        VISIBLE(window, LABEL, 0);
+    }
+    if ((!hud.visible || hud.drawn == UNKNOWN || hud.evf != evf) && !style(window))
+        return 0;
+    if (!caption(window, hud.level))
+        return 0;
+    /* As in native_ui.c, measure the shaped text before positioning.
+     * The window already includes the EVF origin. */
+    unsigned width = FN(0xe07706b0, unsigned (*)(uintptr_t, unsigned))(window, LABEL);
+    if (!width || width > MAX_WIDTH)
+        width = MAX_WIDTH;
+    FN(0xe0b858d0, void (*)(uintptr_t, int, int, unsigned))(window, width, HEIGHT, LABEL);
+    FN(0xe0b856a0, void (*)(uintptr_t, int, int, unsigned))(window, RIGHT - width, y, LABEL);
+    return 1;
+}
+
+static void sync_label(uintptr_t window, int show)
+{
+    /* Never call through a stored handle. The GUI may rebuild its items
+     * while reusing the same address for the parent. */
+    if (window != hud.owner) {
+        hud.owner = window;
+        hud.widget = 0;
+        hud.visible = 0;
+        hud.drawn = UNKNOWN;
+    }
+    if (!window || (!show && !hud.widget))
+        return;
+    uintptr_t current = ITEM(window, LABEL);
+    if (current != hud.widget) {
+        hud.widget = 0;
+        hud.visible = 0;
+        hud.drawn = UNKNOWN;
+        if (valid(current))  /* A foreign widget already owns our ID. */
+            return;
+    }
+    /* An INFO change can reset item visibility without replacing the
+     * window. Reconcile it even if the reported percentage did not change. */
+    uint32_t visible;
+    if (hud.widget && scalar(window, LABEL, 1, 4, &visible))
+        hud.visible = !!visible;
+    if (show) {
+        unsigned evf = FN(0xe064e020, uint32_t (*)(void))() == 1;
+        if (hud.visible && hud.evf == evf && hud.drawn == hud.level)
+            return;
+        if (present(window, evf)) {
+            if (!hud.visible)
+                VISIBLE(window, LABEL, 1);
+            hud.visible = 1;
+            hud.evf = evf;
+            hud.drawn = hud.level;
+            PAINT(window);
+            return;
+        }
+    }
+    hud.drawn = UNKNOWN;
+    if (hud.visible) {
+        hud.visible = 0;
+        VISIBLE(window, LABEL, 0);
+        PAINT(window);
+    }
 }
 
 static void update(const Property *property)
@@ -204,37 +254,16 @@ static void update(const Property *property)
             hud.level = UNKNOWN;
     }
     consumed = sample;
-    unsigned live = shooting();
+    uintptr_t window = READ(0x1054d8, uintptr_t);
+    uintptr_t region = live_region(window);
+    unsigned live = shooting(window, region);
     __atomic_store_n(&report_wanted, live, __ATOMIC_RELEASE);
-    unsigned show = hud.level <= 100 && live;
-    if (!show && !hud.visible)
-        return;
-    unsigned evf = show ? FN(0xe064e020, uint32_t (*)(void))() == 1 : hud.evf;
-    if (show == hud.visible && evf == hud.evf && before == hud.level)
-        return;
-    int x = X, y = REAR_Y;
-    if (evf && !hud.evf) {
-        FN(0xe0b830b0, void (*)(unsigned, int *, int *))(1, &x, &y);
-        x += X;
-        y += EVF_Y;
-    }
-    for (unsigned i = 0; i < 2; ++i) {
-        void *r = hud.regions[i];
-        if ((uintptr_t)r <= 3)
-            continue;
-        if (hud.visible && (!show || evf != hud.evf))
-            FN(0xe0b940b0, void (*)(void *))(r);
-        if (!show)
-            continue;
-        if (evf != hud.evf)
-            FN(0xe0b93c90, uint32_t (*)(void *, int, int))(r, x, y);
-        if (!hud.visible || evf != hud.evf)
-            FN(0xe0b93f40, uint32_t (*)(void *))(r);
-        else
-            FN(0xe0b94180, void (*)(void *, int, int, int, int))(r, 0, 0, WIDTH, HEIGHT);
-    }
-    hud.visible = show;
-    hud.evf = evf;
+    /* During layout changes a window may temporarily lack a usable region.
+     * Do not paint it or give up the ID of a still attached caption. */
+    if (region || window != hud.owner)
+        sync_label(region ? window : 0, live && hud.level <= 100);
+    else
+        hud.drawn = UNKNOWN;
 }
 
 static uint64_t event(void *ctx, uint32_t kind, uint32_t arg, void *data, void *aux)
@@ -245,12 +274,9 @@ static uint64_t event(void *ctx, uint32_t kind, uint32_t arg, void *data, void *
     return result;
 }
 
-/* Called once in temp_gui_complete, after the burst panel has created both
- * of its own regions. Register the normal client even if allocation fails. */
+/* The original burst client still owns its two layers. */
 uint64_t battery_install(Client previous, void *ctx)
 {
     hud.previous = previous;
-    for (int layer = 0; layer < 2; ++layer)
-        hud.regions[layer] = battery_region_create(X, REAR_Y, WIDTH, HEIGHT, draw, NULL, layer);
     return FN(0xe0b81050, uint64_t (*)(Client, void *))(event, ctx);
 }
