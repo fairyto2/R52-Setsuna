@@ -22,10 +22,15 @@ typedef struct {
 _Static_assert(sizeof(Property) == 24 && offsetof(Property, bytes) == 20, "FW132 GUI property");
 
 enum {
-    PROPERTY_EVENT = 0x10400001, BATTERY_REPORT = 0x8003001dU,
-    UNKNOWN = 0xff, WIDTH = 52, HEIGHT = 20, X = 614, Y = 34,
+    PROPERTY_EVENT = 0x10400001, BATTERY_REPORT = 0x8003001dU, UNKNOWN = 0xff,
+    /* Share the calibrated top row of v72_dgo_rc2_15/buffer_bar.inc.
+     * Coordinates are logical until the EVF layout origin is applied. */
+    WIDTH = 64, HEIGHT = 32, X = 666 - WIDTH, REAR_Y = 46, EVF_Y = 28,
+    FONT_H = 20, TEXT_Y = (HEIGHT - FONT_H) / 2, PAD = 3,
+    DIGIT_STEP = 14, PERCENT_X = WIDTH - PAD - 16,
     CLEAR = 0x40000000, WHITE = 0x40000001
 };
+_Static_assert(PERCENT_X - 3 * DIGIT_STEP >= PAD, "100% must fit");
 
 static struct {
     Client previous;
@@ -52,27 +57,73 @@ static uint32_t percentage(const Property *property)
 
 #include "refresh.h"
 
-/* Five columns per glyph, low bit at the top. Adjacent lit pixels share a
- * single fill. The final glyph is '%' and every fill is dirty-rect clipped. */
-static const uint8_t glyphs[11][5] = {
-    {62,65,65,65,62}, {0,66,127,64,0}, {98,81,73,73,70}, {34,65,73,73,54},
-    {24,20,18,127,16}, {39,69,69,69,57}, {62,73,73,73,50}, {1,113,9,5,3},
-    {54,73,73,73,54}, {38,73,73,73,62}, {67,51,8,102,97}
+/* Hand-drawn condensed figures in the style of the shooting counters.
+ * One bit per GUI pixel, bit 0 on the left. Digits fit 12 columns
+ * with a 2-pixel gap. The wider percent sign keeps its own fixed position. */
+static const uint16_t glyphs[11][FONT_H] = {
+    { /* 0 */
+        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07,
+        0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
+    },
+    { /* 1 */
+        0x00c0, 0x00e0, 0x00f8, 0x00fc, 0x00fc, 0x00ec, 0x00e0, 0x00e0, 0x00e0, 0x00e0,
+        0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0, 0x00e0
+    },
+    { /* 2 */
+        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e00, 0x0e00, 0x0700, 0x0780,
+        0x03c0, 0x01e0, 0x00f0, 0x0078, 0x003c, 0x001e, 0x000e, 0x0fff, 0x0fff, 0x0fff
+    },
+    { /* 3 */
+        0x00f8, 0x03fc, 0x07fe, 0x0707, 0x0e07, 0x0e00, 0x0e00, 0x0700, 0x03e0, 0x01e0,
+        0x07e0, 0x0700, 0x0e00, 0x0e00, 0x0e00, 0x0e07, 0x0707, 0x07fe, 0x03fc, 0x00f8
+    },
+    { /* 4 */
+        0x0780, 0x0780, 0x07c0, 0x07c0, 0x07e0, 0x07e0, 0x0770, 0x0770, 0x0738, 0x0738,
+        0x071c, 0x071c, 0x070e, 0x0fff, 0x0fff, 0x0fff, 0x0700, 0x0700, 0x0700, 0x0700
+    },
+    { /* 5 */
+        0x07fe, 0x07fe, 0x07fe, 0x000e, 0x000e, 0x000e, 0x00e7, 0x03ff, 0x07ff, 0x070f,
+        0x0e00, 0x0e00, 0x0e00, 0x0e00, 0x0e00, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
+    },
+    { /* 6 */
+        0x01f0, 0x03fc, 0x07fe, 0x070e, 0x0007, 0x0007, 0x0007, 0x01e7, 0x03ff, 0x07ff,
+        0x070f, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
+    },
+    { /* 7 */
+        0x0fff, 0x0fff, 0x0fff, 0x0e00, 0x0700, 0x0700, 0x0380, 0x0380, 0x01c0, 0x01c0,
+        0x00e0, 0x00e0, 0x0070, 0x0070, 0x0038, 0x0038, 0x001c, 0x001c, 0x001c, 0x001c
+    },
+    { /* 8 */
+        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x070e, 0x070e, 0x070e, 0x039c, 0x03fc, 0x03fc,
+        0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x070e, 0x07fe, 0x03fc, 0x00f0
+    },
+    { /* 9 */
+        0x00f0, 0x03fc, 0x07fe, 0x070e, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0e07, 0x0f0e,
+        0x0ffe, 0x0ffc, 0x0e78, 0x0e00, 0x0e00, 0x0e00, 0x070e, 0x07fe, 0x03fc, 0x00f8
+    },
+    { /* % */
+        0x601c, 0x703e, 0x3063, 0x1863, 0x1863, 0x0c63, 0x0e63, 0x063e, 0x031c, 0x0380,
+        0x01c0, 0x38c0, 0x7c60, 0xc670, 0xc630, 0xc618, 0xc618, 0xc60c, 0x7c0e, 0x3806
+    },
 };
 
 static void glyph(void *r, int x, unsigned digit, const Clip *clip)
 {
-    for (int col = 0; col < 5; ++col) {
-        unsigned bits = glyphs[digit][col];
-        for (int row = 0; bits; ) {
-            if (!(bits & 1)) {
-                bits >>= 1;
-                ++row;
-                continue;
-            }
-            int first = row;
-            do { bits >>= 1; ++row; } while (bits & 1);
-            battery_clip_fill(r, x + col * 2, 3 + first * 2, 2, (row - first) * 2, WHITE, clip);
+    const uint16_t *rows = glyphs[digit];
+    for (int row = 0; row < FONT_H; ) {
+        int top = row;
+        unsigned bits = rows[row++];
+        /* Coalesce identical scan lines into rectangles for long strokes. */
+        while (row < FONT_H && rows[row] == bits)
+            ++row;
+        int left = x;
+        while (bits) {
+            int gap = __builtin_ctz(bits);
+            bits >>= gap;
+            int width = __builtin_ctz(~bits);
+            battery_clip_fill(r, left + gap, TEXT_Y + top, width, row - top, WHITE, clip);
+            left += gap + width;
+            bits >>= width;
         }
     }
 }
@@ -90,19 +141,23 @@ static void draw(void *r, void *user, int x, int y, int w, int h)
     uint32_t n = hud.level;
     if (n > 100)
         return;
-    int left = n >= 100 ? 3 : n >= 10 ? 9 : 15;
+    int left = PERCENT_X - DIGIT_STEP * (n == 100 ? 3 : n >= 10 ? 2 : 1);
     /* Pick an opaque black from the current native palette for legibility
      * against a bright scene. Never hardcode a background palette index. */
     for (unsigned i = 2; i < 32; ++i) {
         if (FN(0xe0b8d3f0, uint32_t (*)(unsigned))(i) == 0xff000000U) {
-            battery_clip_fill(r, left - 3, 0, WIDTH - 2 * (left - 3), HEIGHT, CLEAR | i, &clip);
+            battery_clip_fill(r, left - PAD, TEXT_Y - PAD, WIDTH - left + PAD,
+                              FONT_H + 2 * PAD, CLEAR | i, &clip);
             break;
         }
     }
-    if (n == 100) { glyph(r, left, 1, &clip); left += 12; }
-    if (n >= 10) { glyph(r, left, (n / 10) % 10, &clip); left += 12; }
-    glyph(r, left, n % 10, &clip);
-    glyph(r, left + 12, 10, &clip);
+    glyph(r, PERCENT_X, 10, &clip);
+    int x_digit = PERCENT_X;
+    do {
+        x_digit -= DIGIT_STEP;
+        glyph(r, x_digit, n % 10, &clip);
+        n /= 10;
+    } while (n);
 }
 
 static int live_handle(uintptr_t address)
@@ -157,11 +212,11 @@ static void update(const Property *property)
     unsigned evf = show ? FN(0xe064e020, uint32_t (*)(void))() == 1 : hud.evf;
     if (show == hud.visible && evf == hud.evf && before == hud.level)
         return;
-    int x = X, y = Y;
+    int x = X, y = REAR_Y;
     if (evf && !hud.evf) {
         FN(0xe0b830b0, void (*)(unsigned, int *, int *))(1, &x, &y);
         x += X;
-        y += Y;
+        y += EVF_Y;
     }
     for (unsigned i = 0; i < 2; ++i) {
         void *r = hud.regions[i];
@@ -196,6 +251,6 @@ uint64_t battery_install(Client previous, void *ctx)
 {
     hud.previous = previous;
     for (int layer = 0; layer < 2; ++layer)
-        hud.regions[layer] = battery_region_create(X, Y, WIDTH, HEIGHT, draw, NULL, layer);
+        hud.regions[layer] = battery_region_create(X, REAR_Y, WIDTH, HEIGHT, draw, NULL, layer);
     return FN(0xe0b81050, uint64_t (*)(Client, void *))(event, ctx);
 }
